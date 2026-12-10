@@ -1,5 +1,12 @@
 # Acceptance criteria
 
+## Verify one answer
+
+1. Write **The astronomy club meets in Room 214 on Thursdays.** in a blank document. Export it as a one-page PDF named `club-schedule.pdf`. Check that you can select the sentence on page 1.
+2. Follow the [browser setup](../README.md#run-ask-from-files). Upload and ingestion work without an AvalAI key. To verify the generated answer in step 4, set `AVALAI_API_KEY` and an available `LLM_MODEL` in the server's environment or local `.env` before launch. Restart the server if you change these settings.
+3. In **File Library**, choose **Upload files**, add the PDF, create a fresh category called **Club demo**, and select it for the file. Choose **Upload 1 file**. Select the uploaded row and choose **Ingest selected**. Wait for **Ready**.
+4. Open **Ask a Question**, choose **Club demo**, and ask **Which room does the astronomy club meet in on Thursdays?** The expected fact is **Room 214**. Select citation **[1]** and compare the focused entry under **Sources** with the PDF. It should show `club-schedule.pdf`, `Page 1`, and the sentence from step 1. Answer wording may vary.
+
 ## Browser walkthrough
 
 Use the [browser setup](../README.md#run-ask-from-files), a configured AvalAI key, and small test documents with distinctive facts.
@@ -15,6 +22,17 @@ Use the [browser setup](../README.md#run-ask-from-files), a configured AvalAI ke
 | Restart the backend after indexing. | Files, categories, and ready indexes persist. Work interrupted mid-ingestion is reported as failed and can be retried. |
 
 Also verify upload and ingestion with one file of each supported extension, including both text and scanned PDFs. Try an empty file, an unsupported extension, and a file over 50 MiB to verify upload validation.
+
+### Delete files and check subsequent searches
+
+In a disposable workspace, use the demo PDF and two more one-page text PDFs in the same category, each with a distinct filename and one sentence. Ingest all three and wait for **Ready**.
+
+| Action | What to verify |
+|---|---|
+| Choose **Delete** on the demo PDF and cancel the confirmation. | All three rows remain. Ask the demo question again and check that its source still appears. |
+| Repeat the single-file deletion and confirm. | The demo row disappears. Submit a fresh question about a remaining file. Its answer has a source, and none of the new source entries names `club-schedule.pdf`. |
+| Upload the demo PDF again, ingest it, and select the other two files. Choose **Delete selected** and confirm. | Only the demo PDF remains in the category. Ask the demo question again and check that every source names the demo PDF. |
+| Delete the last ready file in the category. | **Ask a Question** shows zero ready files for that category and disables question entry. |
 
 ## PDF CLI smoke test
 

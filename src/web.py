@@ -30,7 +30,7 @@ class AssignmentInput(BaseModel):
     category_id: str
 
 
-class IngestionInput(BaseModel):
+class FileSelection(BaseModel):
     file_ids: list[str] = Field(min_length=1, max_length=MAX_UPLOAD_FILES)
 
 
@@ -55,7 +55,7 @@ def create_app(workspace_dir: Path | None = None) -> FastAPI:
     @app.middleware("http")
     async def restrict_cross_origin_writes(request: Request, call_next):
         origin = request.headers.get("origin")
-        if origin and request.method in {"POST", "PATCH"}:
+        if origin and request.method in {"POST", "PATCH", "DELETE"}:
             if origin != f"{request.url.scheme}://{request.url.netloc}":
                 return JSONResponse({"detail": "Open the local workspace to make this request."}, status_code=403)
         return await call_next(request)
@@ -94,8 +94,17 @@ def create_app(workspace_dir: Path | None = None) -> FastAPI:
     def assign_category(file_id: str, body: AssignmentInput):
         return workspace.assign_category(file_id, body.category_id)
 
+    @app.delete("/api/files/{file_id}")
+    def delete_file(file_id: str):
+        workspace.delete([file_id])
+        return {"id": file_id}
+
+    @app.post("/api/files/delete")
+    def delete_files(body: FileSelection):
+        return {"file_ids": workspace.delete(body.file_ids)}
+
     @app.post("/api/ingest", status_code=202)
-    def queue_ingestion(body: IngestionInput, request: Request):
+    def queue_ingestion(body: FileSelection, request: Request):
         files = workspace.claim_ingestion(body.file_ids)
         if files:
             request.app.state.worker.submit(workspace.ingest, files)

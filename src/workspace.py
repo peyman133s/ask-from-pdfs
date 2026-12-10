@@ -43,7 +43,9 @@ class Workspace:
         self.directory = directory.resolve()
         self.originals = self.directory / "originals"
         self.indexes = self.directory / "indexes"
+        self.deletions = self.directory / ".deleting"
         self.embedding_lock = Lock()
+        self.index_lock = Lock()
 
     @contextmanager
     def _connect(self) -> Iterator[sqlite3.Connection]:
@@ -56,6 +58,7 @@ class Workspace:
     def initialize(self) -> None:
         self.originals.mkdir(parents=True, exist_ok=True)
         self.indexes.mkdir(exist_ok=True)
+        self.deletions.mkdir(exist_ok=True)
         with self._connect() as connection:
             connection.executescript("""
                 CREATE TABLE IF NOT EXISTS categories (
@@ -77,6 +80,12 @@ class Workspace:
                 "UPDATE files SET status = 'failed', error = ? WHERE status = 'ingesting'",
                 ("Ingestion was interrupted. Retry to finish indexing this file.",),
             )
+            for staging in self.deletions.iterdir():
+                file = connection.execute("SELECT * FROM files WHERE id = ?", (staging.name,)).fetchone()
+                if file is None:
+                    self._purge_deleted_file(staging)
+                else:
+                    self._restore_deleted_file(dict(file), staging)
         for path in self.indexes.glob(".staging-*"):
             shutil.rmtree(path, ignore_errors=True)
 
@@ -114,6 +123,62 @@ class Workspace:
 
     def _original(self, file: dict) -> Path:
         return self.originals / f"{file['id']}{file['extension']}"
+
+    def _deletion_paths(self, file: dict, staging: Path) -> tuple[tuple[Path, Path], ...]:
+        return (
+            (self._original(file), staging / "original"),
+            (self.indexes / file["id"], staging / "index"),
+        )
+
+    def _restore_deleted_file(self, file: dict, staging: Path) -> None:
+        for path, staged in self._deletion_paths(file, staging):
+            if staged.exists():
+                staged.replace(path)
+        staging.rmdir()
+
+    def _purge_deleted_file(self, staging: Path) -> None:
+        try:
+            shutil.rmtree(staging)
+        except OSError:
+            logger.exception("Could not clean up deleted file %s. Will retry at startup.", staging.name)
+
+    def delete(self, file_ids: list[str]) -> list[str]:
+        with self.index_lock, self._connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            files = []
+            for file_id in dict.fromkeys(file_ids):
+                row = connection.execute("SELECT * FROM files WHERE id = ?", (file_id,)).fetchone()
+                if row is None:
+                    raise WorkspaceError("A selected file no longer exists. Refresh the library and try again.", 404)
+                if row["status"] == "ingesting":
+                    raise WorkspaceError("Wait for ingestion to finish before deleting this file.", 409)
+                files.append(dict(row))
+
+            staged_files = []
+            try:
+                for file in files:
+                    staging = self.deletions / file["id"]
+                    staging.mkdir()
+                    staged_files.append((file, staging))
+                    for path, staged in self._deletion_paths(file, staging):
+                        if path.exists():
+                            path.replace(staged)
+                connection.executemany("DELETE FROM files WHERE id = ?", ((file["id"],) for file in files))
+                connection.commit()
+            except Exception as exc:
+                # The rows remain authoritative until the transaction commits.
+                for file, staging in reversed(staged_files):
+                    try:
+                        self._restore_deleted_file(file, staging)
+                    except OSError:
+                        logger.exception("Could not restore file %s. Will retry at startup.", file["id"])
+                if isinstance(exc, OSError):
+                    logger.exception("Could not delete selected files")
+                    raise WorkspaceError("Could not delete the selected files. Check workspace folder permissions and try again.", 500) from exc
+                raise
+        for _, staging in staged_files:
+            self._purge_deleted_file(staging)
+        return [file["id"] for file in files]
 
     def upload(self, inputs: list[tuple[str, BinaryIO, str]]) -> list[dict]:
         if not 1 <= len(inputs) <= MAX_UPLOAD_FILES:
@@ -236,23 +301,23 @@ class Workspace:
     def retrieve(self, question: str, category_id: str | None) -> list[dict]:
         if category_id is not None:
             self._validate_category(category_id)
-        with self._connect() as connection:
+        with self.index_lock, self._connect() as connection:
             sql = "SELECT id FROM files WHERE status = 'ready'"
             if category_id is None:
                 rows = connection.execute(sql).fetchall()
             else:
                 rows = connection.execute(f"{sql} AND category_id = ?", (category_id,)).fetchall()
-        if not rows:
-            return []
+            if not rows:
+                return []
 
-        with self.embedding_lock:
-            vector = embedder.embed_query(question)
-        top_k = max(1, int(os.getenv("TOP_K", "3")))
-        candidates = []
-        for row in rows:
-            index, chunks = vector_store.load(self.indexes / row["id"])
-            candidates.extend(
-                (distance, {**chunk, "file_id": row["id"]})
-                for distance, chunk in vector_store.search_with_distances(index, chunks, vector, top_k)
-            )
+            with self.embedding_lock:
+                vector = embedder.embed_query(question)
+            top_k = max(1, int(os.getenv("TOP_K", "3")))
+            candidates = []
+            for row in rows:
+                index, chunks = vector_store.load(self.indexes / row["id"])
+                candidates.extend(
+                    (distance, {**chunk, "file_id": row["id"]})
+                    for distance, chunk in vector_store.search_with_distances(index, chunks, vector, top_k)
+                )
         return [chunk for _, chunk in heapq.nsmallest(top_k, candidates, key=lambda hit: hit[0])]

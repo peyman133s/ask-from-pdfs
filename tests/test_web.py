@@ -5,6 +5,7 @@ import io
 import json
 import sqlite3
 import time
+from pathlib import Path
 from urllib.error import HTTPError
 
 import numpy as np
@@ -120,3 +121,73 @@ def test_failed_and_interrupted_ingestion_can_be_retried(tmp_path, monkeypatch):
         assert "interrupted" in client.get("/api/files").json()[0]["error"]
         assert client.post("/api/ingest", json={"file_ids": [file["id"]]}).status_code == 202
         assert _wait_for_status(client, file["id"], "ready")["error"] is None
+
+
+def test_delete_file_removes_original_and_index(tmp_path, monkeypatch):
+    monkeypatch.setattr(embedder, "embed_chunks", lambda chunks: np.ones((len(chunks), 4), dtype=np.float32))
+    with TestClient(create_app(tmp_path), base_url="http://127.0.0.1") as client:
+        response = client.post("/api/files", files={"files": ("Budget.xlsx", _workbook("Travel"))})
+        file_id = response.json()[0]["id"]
+        path = f"/api/files/{file_id}"
+        assert client.delete(path, headers={"Origin": "https://example.com"}).status_code == 403
+        assert client.post("/api/ingest", json={"file_ids": [file_id]}).status_code == 202
+        _wait_for_status(client, file_id, "ready")
+        original = tmp_path / "originals" / f"{file_id}.xlsx"
+        index = tmp_path / "indexes" / file_id
+        assert original.is_file()
+        assert index.is_dir()
+
+        assert client.delete(path, headers={"Origin": "http://127.0.0.1"}).json() == {"id": file_id}
+        assert client.get("/api/files").json() == []
+        assert not original.exists()
+        assert not index.exists()
+        assert not (tmp_path / ".deleting" / file_id).exists()
+        assert client.post("/api/ask", json={"question": "Budget?"}).json()["sources"] == []
+        assert client.delete(path).status_code == 404
+
+
+def test_delete_file_waits_for_ingestion_and_recovers_interrupted_deletion(tmp_path):
+    with TestClient(create_app(tmp_path), base_url="http://127.0.0.1") as client:
+        response = client.post("/api/files", files={"files": ("Budget.xlsx", _workbook("Travel"))})
+        file_id = response.json()[0]["id"]
+        with sqlite3.connect(tmp_path / "library.sqlite3") as connection:
+            connection.execute("UPDATE files SET status = 'ingesting' WHERE id = ?", (file_id,))
+        assert client.delete(f"/api/files/{file_id}").status_code == 409
+
+    original = tmp_path / "originals" / f"{file_id}.xlsx"
+    staging = tmp_path / ".deleting" / file_id
+    staging.mkdir()
+    original.replace(staging / "original")
+
+    with TestClient(create_app(tmp_path), base_url="http://127.0.0.1") as client:
+        assert original.is_file()
+        assert not staging.exists()
+        assert client.delete(f"/api/files/{file_id}").status_code == 200
+        assert client.get("/api/files").json() == []
+
+
+def test_delete_selected_files_rolls_back_if_staging_fails(tmp_path, monkeypatch):
+    with TestClient(create_app(tmp_path), base_url="http://127.0.0.1") as client:
+        response = client.post("/api/files", files=[
+            ("files", ("Budget.xlsx", _workbook("Travel"))),
+            ("files", ("Events.xlsx", _workbook("Training"))),
+        ])
+        first, second = [file["id"] for file in response.json()]
+        originals = [tmp_path / "originals" / f"{file_id}.xlsx" for file_id in (first, second)]
+        selection = {"file_ids": [first, second]}
+        replace = Path.replace
+
+        def fail_second_move(path, destination):
+            if path == originals[1]:
+                raise PermissionError("Cannot move this fixture")
+            return replace(path, destination)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(Path, "replace", fail_second_move)
+            assert client.post("/api/files/delete", json=selection).status_code == 500
+        assert {file["id"] for file in client.get("/api/files").json()} == {first, second}
+        assert all(path.is_file() for path in originals)
+
+        assert client.post("/api/files/delete", json=selection).json() == selection
+        assert client.get("/api/files").json() == []
+        assert not any(path.exists() for path in originals)

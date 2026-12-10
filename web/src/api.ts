@@ -50,6 +50,7 @@ export const api = {
   addCategory: (name: string) => request<Category>('/categories', json('POST', { name })),
   assign: (fileId: string, categoryId: string) =>
     request<LibraryFile>(`/files/${fileId}`, json('PATCH', { category_id: categoryId })),
+  deleteFiles: (fileIds: string[]) => request<{ file_ids: string[] }>('/files/delete', json('POST', { file_ids: fileIds })),
   upload: (items: UploadItem[]) => {
     const form = new FormData()
     for (const item of items) {

@@ -93,6 +93,7 @@ h3 { font-size: 14px; }
 .button.primary:hover:not(:disabled) { background: #443bb6; }
 .button.small { min-height: 32px; padding: 5px 10px; font-size: 12px; }
 .button.text-button { background: transparent; border-color: transparent; color: var(--accent-ink); }
+.button.text-button.danger { color: #a33746; }
 .button.icon-button { padding: 6px; min-height: 34px; min-width: 34px; }
 select { max-width: 100%; font-weight: 650; }
 select.category-select { min-height: 31px; padding: 4px 7px; font-size: 12px; max-width: 170px; }

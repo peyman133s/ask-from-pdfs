@@ -1,21 +1,14 @@
-# ask-from-pdfs
+# Ask from Files
 
 **Author** [@peyman133s](https://github.com/peyman133s)
 
-A local workspace for uploading documents and asking questions with source excerpts. The PDF command-line workflow is also available.
+Which page supports an answer? Ask from Files lets you ask a question across your documents and compare the answer with the retrieved passage. The browser library supports PDFs, Word documents, spreadsheets, and images. A separate command-line tool searches a folder of text PDFs.
+
+**For course evaluation**, start the app below, then follow the [one-page PDF demo](docs/acceptance-criteria.md#verify-one-answer). It gives you a fact to put in a PDF, a question to ask, and the filename, page, and excerpt to check. To inspect how the citation is produced, follow the [architecture diagram](docs/scaffolding-and-architecture.md#ingestion-and-retrieval).
 
 ## Run Ask from Files
 
-Use Python 3.10+ and Node.js 20.19 or later in the 20.x series, or Node.js 22.12 or later. Install Tesseract with English and Persian language data for image and scanned PDF OCR, Poppler for scanned PDF rendering, and LibreOffice for legacy DOC files.
-
-On macOS, Homebrew provides the native tools:
-
-```sh
-brew install tesseract tesseract-lang poppler
-brew install --cask libreoffice
-```
-
-If a tool is outside your PATH, set its executable path in `.env` using `SOFFICE_BIN`, `TESSERACT_BIN`, or `PDFTOPPM_BIN`. Use `tesseract --list-langs` to check for `eng` and `fas`. Set `OCR_LANGUAGES=fas` for Persian-only OCR.
+From the `ask-from-pdfs` repository root, use Python 3.10+ and Node.js 20.19 or later in the 20.x series, or Node.js 22.12 or later. The text-PDF demo uses the local embedding model included in the repository.
 
 ```sh
 python3 -m venv .venv/web
@@ -25,7 +18,7 @@ npm --prefix web run build
 test -f .env || cp .env.example .env
 ```
 
-Set `AVALAI_API_KEY` in the Git-ignored `.env` before asking questions. Set `LLM_MODEL` to a chat model available to your key. The same settings apply to the browser and CLI. Extraction, OCR, and embeddings run locally. AvalAI receives the question and retrieved excerpts for each answer. [AvalAI API reference](https://docs.avalai.org/en/api-reference/introduction)
+To generate an answer, set `AVALAI_API_KEY` in the Git-ignored `.env` and set `LLM_MODEL` to a chat model available to your key. Upload, extraction, OCR, indexing, and retrieval run locally. The browser and CLI use the key when sending a question and its retrieved excerpts to AvalAI. Restart the backend after editing `.env`. [AvalAI API reference](https://docs.avalai.org/en/api-reference/introduction)
 
 From the repository root, start the backend:
 
@@ -40,7 +33,18 @@ From the repository root, start the backend:
 
 The workspace accepts up to 20 files per upload, each up to 50 MiB. Its originals, SQLite library, and indexes live in `data/workspace/` by default. Keep one server process per workspace directory. A stopped ingestion appears as **Failed** at the next startup and can be retried from the library.
 
-For frontend development, run the API on port 8000 and start `npm --prefix web run dev`. To run the Python tests, install `pytest` and `httpx` in the web virtualenv and run `.venv/web/bin/python -m pytest`.
+For frontend development, run the API on port 8000 and start `npm --prefix web run dev`. To run the Python suite, install `pytest` and `httpx` in the web virtualenv and run `.venv/web/bin/python -m pytest tests/`.
+
+### Additional file formats
+
+For images and scanned PDF pages, install Tesseract with English and Persian language data. Scanned PDFs also use Poppler, and legacy DOC files use LibreOffice. On macOS, install them with Homebrew.
+
+```sh
+brew install tesseract tesseract-lang poppler
+brew install --cask libreoffice
+```
+
+If a tool is outside your PATH, set its executable path in `.env` using `SOFFICE_BIN`, `TESSERACT_BIN`, or `PDFTOPPM_BIN`. Use `tesseract --list-langs` to check for `eng` and `fas`. Set `OCR_LANGUAGES=fas` for Persian-only OCR.
 
 ### Web troubleshooting
 
@@ -159,7 +163,9 @@ AVALAI_API_URL=https://api.avalai.ir/v1/chat/completions
 The default `.env.example` values are enough for local paths, chunking, retrieval,
 and the local embedding model.
 
-#### 3. Download the embedding model
+#### 3. Check the embedding model
+
+The checkout includes the model in `models/all-MiniLM-L6-v2/`. If your copy is missing these files, download them with the helper.
 
 ```bash
 scripts/local download-embedding-model
@@ -220,8 +226,9 @@ AvalAI, then prints an answer and the source PDF filenames.
 ```bash
 scripts/local help
 scripts/local shell
-scripts/local test
 ```
+
+After installing the web and test dependencies, the helper can run the full suite with `VENV_DIR=.venv/web scripts/local test tests/`.
 
 You can also run the Python CLI directly from an activated environment:
 
@@ -393,10 +400,13 @@ ask-from-pdfs/
 |---|---|
 | [`docs/PRD.md`](docs/PRD.md) | Product requirements |
 | [`docs/requirements.md`](docs/requirements.md) | Functional requirements |
-| [`docs/acceptance-criteria.md`](docs/acceptance-criteria.md) | Acceptance criteria |
+| [Acceptance walkthrough](docs/acceptance-criteria.md) | One-page PDF demo, browser scenarios, and CLI smoke test |
 | [`docs/scaffolding-and-architecture.md`](docs/scaffolding-and-architecture.md) | Architecture, storage, and HTTP API |
 | [`docs/implementation-notes.md`](docs/implementation-notes.md) | Stack choices and coding notes |
 | [`docs/out-of-scope.md`](docs/out-of-scope.md) | Explicitly out-of-scope items |
+| [Agent instructions](AGENTS.md) | Entry points, storage boundaries, and verification commands |
+| [Task workflow](docs/task-workflow.md) | How to trace, implement, verify, and hand off a library change |
+| [Contributor guidelines](docs/guidelines.md) | Python, TypeScript, API, storage, and test conventions |
 
 ---
 

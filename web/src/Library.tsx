@@ -8,7 +8,7 @@ const statusLabels: Record<Status, string> = {
   uploaded: 'Uploaded', ingesting: 'Ingesting', ready: 'Ready', failed: 'Failed',
 }
 const statuses = Object.keys(statusLabels) as Status[]
-const eligible = (file: LibraryFile) => file.status === 'uploaded' || file.status === 'failed'
+const canIngest = (file: LibraryFile) => file.status === 'uploaded' || file.status === 'failed'
 
 type LibraryProps = {
   files: LibraryFile[]
@@ -25,13 +25,17 @@ export function Library({ files, categories, loading, refreshFiles, onCreateCate
   const [uploadOpen, setUploadOpen] = useState(false)
   const [pendingFile, setPendingFile] = useState('')
   const [queueing, setQueueing] = useState(false)
+  const [deleting, setDeleting] = useState(false)
   const [error, setError] = useState('')
 
   const visible = files.filter(file => (!category || file.category_id === category) && (!status || file.status === status))
-  const eligibleIds = visible.filter(eligible).map(file => file.id)
-  const selectedIds = eligibleIds.filter(id => selected.includes(id))
-  const selectableIds = eligibleIds.slice(0, MAX_UPLOAD_FILES)
-  const allSelected = selectableIds.length > 0 && selectableIds.every(id => selectedIds.includes(id))
+  const selectable = visible.filter(file => file.status !== 'ingesting')
+  const selectedFiles = selectable.filter(file => selected.includes(file.id))
+  const selectedIds = selectedFiles.map(file => file.id)
+  const ingestIds = selectedFiles.filter(canIngest).map(file => file.id)
+  const selectableIds = selectable.slice(0, MAX_UPLOAD_FILES).map(file => file.id)
+  const allSelected = selectableIds.length > 0 && selectableIds.length === selectedIds.length
+  const busy = queueing || deleting || !!pendingFile
   const ready = files.filter(file => file.status === 'ready').length
   const active = files.filter(file => file.status === 'ingesting').length
 
@@ -59,6 +63,25 @@ export function Library({ files, categories, loading, refreshFiles, onCreateCate
       setError(errorMessage(cause))
     } finally {
       setPendingFile('')
+    }
+  }
+
+  async function deleteFiles(filesToDelete: LibraryFile[]) {
+    const message = filesToDelete.length === 1
+      ? `Permanently delete “${filesToDelete[0].name}” and its search data from the library?`
+      : `Permanently delete ${filesToDelete.length} files and their search data from the library?`
+    if (!window.confirm(message)) return
+
+    setDeleting(true)
+    setError('')
+    try {
+      const { file_ids: deleted } = await api.deleteFiles(filesToDelete.map(file => file.id))
+      setSelected(current => current.filter(id => !deleted.includes(id)))
+      await refreshFiles()
+    } catch (cause) {
+      setError(errorMessage(cause))
+    } finally {
+      setDeleting(false)
     }
   }
 
@@ -100,8 +123,13 @@ export function Library({ files, categories, loading, refreshFiles, onCreateCate
         {selectedIds.length > 0 && (
           <div className="selection-bar">
             <span>{selectedIds.length} selected</span>
-            <button className="button primary small" disabled={queueing} onClick={() => void queue(selectedIds)}>
-              {queueing ? 'Queuing…' : 'Ingest selected'}
+            {ingestIds.length > 0 && (
+              <button className="button primary small" disabled={busy} onClick={() => void queue(ingestIds)}>
+                {queueing ? 'Queuing…' : ingestIds.length === selectedIds.length ? 'Ingest selected' : `Ingest ${ingestIds.length} selected`}
+              </button>
+            )}
+            <button className="button text-button small danger" disabled={busy} onClick={() => void deleteFiles(selectedFiles)}>
+              {deleting ? 'Deleting…' : 'Delete selected'}
             </button>
           </div>
         )}
@@ -120,13 +148,14 @@ export function Library({ files, categories, loading, refreshFiles, onCreateCate
               <thead>
                 <tr>
                   <th className="checkbox-cell">
-                    <input type="checkbox" aria-label="Select up to 20 eligible files" checked={allSelected}
-                      disabled={!eligibleIds.length || queueing}
+                    <input type="checkbox" aria-label={`Select up to ${MAX_UPLOAD_FILES} files`} checked={allSelected}
+                      disabled={!selectableIds.length || busy}
                       onChange={event => setSelected(event.target.checked ? selectableIds : [])} />
                   </th>
                   <th scope="col">File</th>
                   <th scope="col">Category</th>
                   <th scope="col">Status</th>
+                  <th scope="col">Actions</th>
                 </tr>
               </thead>
               <tbody>
@@ -136,13 +165,13 @@ export function Library({ files, categories, loading, refreshFiles, onCreateCate
                     <tr key={file.id} className={checked ? 'selected-row' : undefined}>
                       <td className="checkbox-cell">
                         <input type="checkbox" checked={checked} aria-label={`Select ${file.name}`}
-                          disabled={!eligible(file) || queueing || (!checked && selectedIds.length >= MAX_UPLOAD_FILES)}
+                          disabled={file.status === 'ingesting' || busy || (!checked && selectedIds.length >= MAX_UPLOAD_FILES)}
                           onChange={event => setSelected(event.target.checked ? [...selectedIds, file.id] : selectedIds.filter(id => id !== file.id))} />
                       </td>
                       <td className="file-cell"><FileLabel name={file.name} /></td>
                       <td>
                         <select className="category-select" value={file.category_id} aria-label={`Category for ${file.name}`}
-                          disabled={!!pendingFile} onChange={event => void assign(file, event.target.value)}>
+                          disabled={!!pendingFile || deleting} onChange={event => void assign(file, event.target.value)}>
                           <CategoryOptions categories={categories} />
                         </select>
                       </td>
@@ -150,11 +179,16 @@ export function Library({ files, categories, loading, refreshFiles, onCreateCate
                         <div className="file-status">
                           <span className={`status status-${file.status}`}>{statusLabels[file.status]}</span>
                           {file.status === 'failed' && (
-                            <button className="button text-button small" disabled={queueing} onClick={() => void queue([file.id])}
+                            <button className="button text-button small" disabled={busy} onClick={() => void queue([file.id])}
                               aria-label={`Retry ${file.name}`}>Retry</button>
                           )}
                         </div>
                         {file.error && <p className="file-error">{file.error}</p>}
+                      </td>
+                      <td>
+                        <button className="button text-button small danger" onClick={() => void deleteFiles([file])}
+                          disabled={busy || file.status === 'ingesting'}
+                          aria-label={`Delete ${file.name}`}>Delete</button>
                       </td>
                     </tr>
                   )
